@@ -4,7 +4,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 
 import java.util.List;
 
-@ConfigurationProperties(prefix = "web.common")
+@ConfigurationProperties(prefix = "videoapp.web")
 public record WebProperties(
         List<String> corsAllowedOrigins
 ) {
