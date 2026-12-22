@@ -45,6 +45,15 @@
       <groupId>software.amazon.awssdk</groupId>
       <artifactId>ssooidc</artifactId>
     </dependency>
+    <dependency>
+      <groupId>software.amazon.jdbc</groupId>
+      <artifactId>aws-advanced-jdbc-wrapper</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>software.amazon.awssdk</groupId>
+      <artifactId>rds</artifactId>
+      <scope>runtime</scope>
+    </dependency>
   </dependencies>
 
   <build>

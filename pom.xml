@@ -94,6 +94,12 @@
         <version>42.7.7</version>
         <scope>runtime</scope>
       </dependency>
+      <dependency>
+        <groupId>software.amazon.jdbc</groupId>
+        <artifactId>aws-advanced-jdbc-wrapper</artifactId>
+        <version>4.8.0</version>
+        <scope>runtime</scope>
+      </dependency>
 
       <!-- AWS dependencies -->
       <dependency>
