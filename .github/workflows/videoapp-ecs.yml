@@ -1,0 +1,245 @@
+name: videoapp-ecs
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+    branches:
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: videoapp-ecs
+  cancel-in-progress: false
+
+env:
+  IMAGE_TAG: ${{ github.sha }}-${{ github.run_attempt }}
+
+jobs:
+  build:
+    name: build
+    runs-on: ubuntu-latest
+    environment: ecs_stack
+    if: github.event_name == 'pull_request' || vars.ACTIVE_STACK == 'ecs_stack'
+
+    steps:
+      - name: checkout repository
+        uses: actions/checkout@v7
+
+      - name: set up java 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+
+      - name: build and verify
+        run: mvn --batch-mode --no-transfer-progress verify
+
+  login_and_push:
+    name: login to aws, build docker and push
+    runs-on: ubuntu-latest
+    environment: ecs_stack
+    needs: build
+
+    env:
+      PROJECT: ${{ vars.PROJECT }}
+      ENVIRONMENT: ${{ vars.ENVIRONMENT }}
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      AWS_DEPLOY_ROLE_ARN: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+
+    if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request' && vars.ACTIVE_STACK == 'ecs_stack'
+
+    permissions:
+      id-token: write
+      contents: read
+
+    outputs:
+      web_image: ${{ steps.resolve_image.outputs.web_image }}
+      worker_image: ${{ steps.resolve_image.outputs.worker_image }}
+
+    steps:
+      - name: check out repository
+        uses: actions/checkout@v7
+
+      - name: aws configure credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: login to aws ecr
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: resolve image names
+        id: resolve_image
+        env:
+          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+        shell: bash
+        run: |
+          ECR_PREFIX="${REGISTRY}/${PROJECT}-${ENVIRONMENT}-${REGISTRY%%.*}"
+          echo "web_image=${ECR_PREFIX}-web" >> "$GITHUB_OUTPUT"
+          echo "worker_image=${ECR_PREFIX}-worker" >> "$GITHUB_OUTPUT"
+
+      - name: set up docker buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: build and push videoapp-web
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          target: videoapp-web-lambda
+          file: ./Dockerfile
+          push: true
+          tags: |
+            ${{ steps.resolve_image.outputs.web_image }}:${{ env.IMAGE_TAG }}
+            ${{ steps.resolve_image.outputs.web_image }}:current
+          cache-from: type=gha,scope=videoapp
+          cache-to: type=gha,mode=max,scope=videoapp
+
+      - name: build and push videoapp-worker
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          target: videoapp-worker
+          file: ./Dockerfile
+          push: true
+          tags: |
+            ${{ steps.resolve_image.outputs.worker_image }}:${{ env.IMAGE_TAG }}
+            ${{ steps.resolve_image.outputs.worker_image }}:current
+          cache-from: type=gha,scope=videoapp
+          cache-to: type=gha,mode=max,scope=videoapp
+
+  flyway_migrate:
+    name: perform flyway migration
+    if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request' && vars.ACTIVE_STACK == 'ecs_stack'
+    needs: login_and_push
+    uses: ./.github/workflows/videoapp-ecs-flyway.yml
+
+    permissions:
+      contents: read
+      id-token: write
+
+  deploy_lambda:
+    name: deploy to aws lambda
+    runs-on: ubuntu-latest
+    environment: ecs_stack
+    if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request' && vars.ACTIVE_STACK == 'ecs_stack' && vars.AWS_LAMBDA_ENABLED == 'true'
+
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      AWS_DEPLOY_ROLE_ARN: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+      AWS_LAMBDA_FUNCTION_NAME: ${{ vars.AWS_LAMBDA_FUNCTION_NAME }}
+      AWS_LAMBDA_ENABLED: ${{ vars.AWS_LAMBDA_ENABLED }}
+
+    needs:
+      - login_and_push
+      - flyway_migrate
+
+    concurrency:
+      group: deploy-lambda
+
+    permissions:
+      id-token: write
+      contents: read
+
+    steps:
+      - name: Check out deploy files
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: deploy
+
+      - name: aws configure credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: deploy web to lambda
+        uses: aws-actions/aws-lambda-deploy@v1.1.0
+        with:
+          function-name: ${{ env.AWS_LAMBDA_FUNCTION_NAME }}
+          package-type: "Image"
+          image-uri: ${{ needs.login_and_push.outputs.web_image }}:${{ env.IMAGE_TAG }}
+          publish: false
+
+  deploy_ecs:
+    name: deploy to ecs
+    runs-on: ubuntu-latest
+    environment: ecs_stack
+    if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request' && vars.ACTIVE_STACK == 'ecs_stack'
+
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      AWS_DEPLOY_ROLE_ARN: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+      AWS_ECS_CLUSTER: ${{ vars.AWS_ECS_CLUSTER }}
+      AWS_ECS_WORKER_SERVICE: ${{ vars.AWS_ECS_WORKER_SERVICE }}
+      AWS_WORKER_TASK_DEFINITION_FAMILY: ${{ vars.AWS_WORKER_TASK_DEFINITION_FAMILY }}
+
+    needs:
+      - login_and_push
+      - flyway_migrate
+
+    concurrency:
+      group: deploy-ecs
+
+    permissions:
+      id-token: write
+      contents: read
+
+    steps:
+      - name: Check out deploy files
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: deploy
+
+      - name: aws configure credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: get current worker task definition
+        shell: bash
+        run: |
+          aws ecs describe-task-definition \
+            --region "$AWS_REGION" \
+            --task-definition "${{ env.AWS_WORKER_TASK_DEFINITION_FAMILY }}" \
+            --query taskDefinition > task-definition.json
+
+      - name: render task definition
+        id: render-task-definition
+        uses: aws-actions/amazon-ecs-render-task-definition@v1
+        with:
+          task-definition: task-definition.json
+          container-name: worker
+          image: ${{ needs.login_and_push.outputs.worker_image }}:${{ env.IMAGE_TAG }}
+
+      - name: deploy worker to ecs
+        shell: bash
+        run: |
+          set -euo pipefail
+          
+          TASK_DEFINITION_ARN=$(aws ecs register-task-definition \
+            --region "$AWS_REGION" \
+            --cli-input-json file://${{ steps.render-task-definition.outputs.task-definition }} \
+            --query 'taskDefinition.taskDefinitionArn' \
+            --output text
+          )
+  
+          aws ecs update-service \
+            --region "$AWS_REGION" \
+            --cluster "$AWS_ECS_CLUSTER" \
+            --service "$AWS_ECS_WORKER_SERVICE" \
+            --task-definition "$TASK_DEFINITION_ARN" \
+            --force-new-deployment
+          
+          aws ecs wait services-stable \
+            --region "$AWS_REGION" \
+            --cluster "$AWS_ECS_CLUSTER" \
+            --services "$AWS_ECS_WORKER_SERVICE"
