@@ -28,6 +28,15 @@ EXPOSE 8080
 
 ENTRYPOINT ["sh", "-c", "java -jar videoapp-web.jar"]
 
+FROM videoapp-web AS videoapp-web-lambda
+
+COPY --from=public.ecr.aws/awsguru/aws-lambda-adapter:1.1.0 \
+    /lambda-adapter /opt/extensions/lambda-adapter
+
+ENV AWS_LWA_PORT=8080 \
+    AWS_LWA_READINESS_CHECK_PROTOCOL=http \
+    AWS_LWA_READINESS_CHECK_PATH=/api/upload/config
+
 FROM python:3.10-slim-bookworm AS worker-ai-base
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
