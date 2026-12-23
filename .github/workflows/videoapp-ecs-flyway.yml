@@ -24,7 +24,7 @@ jobs:
       AWS_REGION: ${{ vars.AWS_REGION }}
       AWS_DEPLOY_ROLE_ARN: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
       AWS_FLYWAY_ECR_REPOSITORY: ${{ vars.AWS_FLYWAY_ECR_REPOSITORY }}
-      AWS_ECS_CLUSTER_NAME: ${{ vars.AWS_ECS_CLUSTER_NAME }}
+      AWS_ECS_CLUSTER: ${{ vars.AWS_ECS_CLUSTER }}
       AWS_FLYWAY_TASK_DEFINITION_FAMILY: ${{ vars.AWS_FLYWAY_TASK_DEFINITION_FAMILY }}
       AWS_FLYWAY_SECURITY_GROUP_ID: ${{ vars.AWS_FLYWAY_SECURITY_GROUP_ID }}
       AWS_ECS_PUBLIC_SUBNET_IDS: ${{ vars.AWS_ECS_PUBLIC_SUBNET_IDS }}
@@ -79,7 +79,7 @@ jobs:
         uses: aws-actions/amazon-ecs-deploy-task-definition@v2
         with:
           task-definition: ${{ steps.render-task-definition.outputs.task-definition }}
-          cluster: ${{ env.AWS_ECS_CLUSTER_NAME }}
+          cluster: ${{ env.AWS_ECS_CLUSTER }}
           run-task: true
           run-task-launch-type: FARGATE
           wait-for-task-stopped: true
