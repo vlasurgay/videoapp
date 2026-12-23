@@ -96,9 +96,9 @@ jobs:
           target: videoapp-web-lambda
           file: ./Dockerfile
           platforms: linux/amd64
-          push: true
-          provenance: false
           sbom: false
+          provenance: false
+          outputs: type=image,push=true,oci-mediatypes=false
           tags: |
             ${{ steps.resolve_image.outputs.web_image }}:${{ env.IMAGE_TAG }}
             ${{ steps.resolve_image.outputs.web_image }}:current
