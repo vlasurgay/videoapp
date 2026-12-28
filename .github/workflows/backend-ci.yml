@@ -1,10 +1,5 @@
 name: videoapp
 
-env:
-  ENVIRONMENT: ec2-stack
-  PROJECT: videoapp
-  AWS_REGION: eu-central-1
-  IAM_ECR_ROLE_ARN: arn:aws:iam::342050997730:role/videoapp-ec2-stack-342050997730-cicd-deploy-videoapp
 on:
   push:
     branches:
@@ -17,37 +12,34 @@ on:
 permissions:
   contents: read
 
+env:
+  IMAGE_TAG: ${{ github.sha }}-${{ github.run_attempt }}
+
 jobs:
   build:
     name: build
-    runs-on: ubuntu-latest
-    environment: ec2_stack
-    if: github.event_name == 'pull_request' || vars.ACTIVE_STACK == 'ec2-stack'
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v7
-
-      - name: set up java 17
-        uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: '17'
-          cache: maven
-
-      - name: build and verify
-        run: mvn --batch-mode --no-transfer-progress verify
+    if: github.ref == 'refs/heads/master' && vars.ACTIVE_STACK == 'ec2_stack'
+    uses: ./.github/workflows/build.yml
 
   login_and_push:
     name: login to aws, build docker and push
     runs-on: ubuntu-latest
     needs: build
     environment: ec2_stack
-    if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request' && vars.ACTIVE_STACK == 'ec2-stack'
+
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      AWS_DEPLOY_ROLE_ARN: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+      PROJECT: ${{ vars.PROJECT }}
+      ENVIRONMENT: ${{ vars.ENVIRONMENT }}
 
     permissions:
       id-token: write
       contents: read
+
+    outputs:
+      web_image: ${{ steps.resolve_image.outputs.web_image }}
+      worker_image: ${{ steps.resolve_image.outputs.worker_image }}
 
     steps:
       - name: Check out repository
@@ -56,7 +48,7 @@ jobs:
       - name: aws configure credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: ${{ env.IAM_ECR_ROLE_ARN }}
+          role-to-assume: ${{ env.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
       - name: login to aws ecr
@@ -64,12 +56,14 @@ jobs:
         uses: aws-actions/amazon-ecr-login@v2
 
       - name: resolve image names
+        id: resolve_image
         env:
           REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+        shell: bash
         run: |
           ECR_PREFIX="${REGISTRY}/${PROJECT}-${ENVIRONMENT}-${REGISTRY%%.*}"
-          echo "WEB_IMAGE=${ECR_PREFIX}-web" >> "$GITHUB_ENV"
-          echo "WORKER_IMAGE=${ECR_PREFIX}-worker" >> "$GITHUB_ENV"
+          echo "web_image=${ECR_PREFIX}-web" >> "$GITHUB_OUTPUT"
+          echo "worker_image=${ECR_PREFIX}-worker" >> "$GITHUB_OUTPUT"
 
       - name: set up docker buildx
         uses: docker/setup-buildx-action@v4
@@ -80,7 +74,7 @@ jobs:
           context: .
           target: videoapp-web
           push: true
-          tags: ${{ env.WEB_IMAGE }}:${{ github.sha }}
+          tags: ${{ steps.resolve_image.outputs.web_image }}:${{ env.IMAGE_TAG }}
           cache-from: type=gha,scope=videoapp
           cache-to: type=gha,mode=max,scope=videoapp
 
@@ -90,7 +84,7 @@ jobs:
           context: .
           target: videoapp-worker
           push: true
-          tags: ${{ env.WORKER_IMAGE }}:${{ github.sha }}
+          tags: ${{ steps.resolve_image.outputs.worker_image }}:${{ env.IMAGE_TAG }}
           cache-from: type=gha,scope=videoapp
           cache-to: type=gha,mode=max,scope=videoapp
 
@@ -99,7 +93,6 @@ jobs:
     runs-on: ubuntu-latest
     needs: login_and_push
     environment: ec2_stack
-    if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request' && vars.ACTIVE_STACK == 'ec2-stack'
 
     concurrency:
       group: deploy-ec2
@@ -107,6 +100,12 @@ jobs:
     permissions:
       id-token: write
       contents: read
+
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      AWS_DEPLOY_ROLE_ARN: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+      PROJECT: ${{ vars.PROJECT }}
+      ENVIRONMENT: ${{ vars.ENVIRONMENT }}
 
     steps:
       - name: Check out deploy files
@@ -117,13 +116,12 @@ jobs:
       - name: aws configure credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: ${{ env.IAM_ECR_ROLE_ARN }}
+          role-to-assume: ${{ env.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
       - name: Deploy via SSM Run Command
         shell: bash
-        env:
-          TAG: ${{ github.sha }}
+
         run: |
           REMOTE=$(cat << 'SCRIPT'
             cd /opt/videoapp
@@ -162,12 +160,12 @@ jobs:
             
           COMPOSE_B64=$(base64 -w0 docker-compose.dev.yml)
           
-          PAYLOAD=$(REMOTE="$REMOTE" COMPOSE_B64="$COMPOSE_B64" python3 << 'PY'
+          PAYLOAD=$(REMOTE="$REMOTE" COMPOSE_B64="$COMPOSE_B64" IMAGE_TAG="$IMAGE_TAG" python3 << 'PY'
           import json, os
           e = os.environ
           commands = [
           "set -eu",
-          f"export TAG={e['TAG']} PROJECT={e['PROJECT']} ENVIRONMENT={e['ENVIRONMENT']} AWS_REGION={e['AWS_REGION']}",
+          f"export TAG={e['IMAGE_TAG']} PROJECT={e['PROJECT']} ENVIRONMENT={e['ENVIRONMENT']} AWS_REGION={e['AWS_REGION']}",
           f"echo {e['COMPOSE_B64']} | base64 -d > /opt/videoapp/docker-compose.dev.yml",
           e["REMOTE"]
           ]

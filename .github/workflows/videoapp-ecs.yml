@@ -22,23 +22,8 @@ env:
 jobs:
   build:
     name: build
-    runs-on: ubuntu-latest
-    environment: ecs_stack
-    if: github.event_name == 'pull_request' || vars.ACTIVE_STACK == 'ecs_stack'
-
-    steps:
-      - name: checkout repository
-        uses: actions/checkout@v7
-
-      - name: set up java 17
-        uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: '17'
-          cache: maven
-
-      - name: build and verify
-        run: mvn --batch-mode --no-transfer-progress verify
+    if: github.ref == 'refs/heads/master' && vars.ACTIVE_STACK == 'ecs_stack'
+    uses: ./.github/workflows/build.yml
 
   login_and_push:
     name: login to aws, build docker and push
@@ -51,8 +36,6 @@ jobs:
       ENVIRONMENT: ${{ vars.ENVIRONMENT }}
       AWS_REGION: ${{ vars.AWS_REGION }}
       AWS_DEPLOY_ROLE_ARN: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
-
-    if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request' && vars.ACTIVE_STACK == 'ecs_stack'
 
     permissions:
       id-token: write
@@ -120,7 +103,6 @@ jobs:
 
   flyway_migrate:
     name: perform flyway migration
-    if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request' && vars.ACTIVE_STACK == 'ecs_stack'
     needs: login_and_push
     uses: ./.github/workflows/videoapp-ecs-flyway.yml
 
@@ -132,17 +114,16 @@ jobs:
     name: deploy to aws lambda
     runs-on: ubuntu-latest
     environment: ecs_stack
-    if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request' && vars.ACTIVE_STACK == 'ecs_stack' && vars.AWS_LAMBDA_ENABLED == 'true'
+    if: vars.AWS_LAMBDA_ENABLED == 'true'
+    needs:
+      - login_and_push
+      - flyway_migrate
 
     env:
       AWS_REGION: ${{ vars.AWS_REGION }}
       AWS_DEPLOY_ROLE_ARN: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
       AWS_LAMBDA_FUNCTION_NAME: ${{ vars.AWS_LAMBDA_FUNCTION_NAME }}
       AWS_LAMBDA_ENABLED: ${{ vars.AWS_LAMBDA_ENABLED }}
-
-    needs:
-      - login_and_push
-      - flyway_migrate
 
     concurrency:
       group: deploy-lambda
@@ -175,7 +156,9 @@ jobs:
     name: deploy to ecs
     runs-on: ubuntu-latest
     environment: ecs_stack
-    if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request' && vars.ACTIVE_STACK == 'ecs_stack'
+    needs:
+      - login_and_push
+      - flyway_migrate
 
     env:
       AWS_REGION: ${{ vars.AWS_REGION }}
@@ -183,10 +166,6 @@ jobs:
       AWS_ECS_CLUSTER: ${{ vars.AWS_ECS_CLUSTER }}
       AWS_ECS_WORKER_SERVICE: ${{ vars.AWS_ECS_WORKER_SERVICE }}
       AWS_WORKER_TASK_DEFINITION_FAMILY: ${{ vars.AWS_WORKER_TASK_DEFINITION_FAMILY }}
-
-    needs:
-      - login_and_push
-      - flyway_migrate
 
     concurrency:
       group: deploy-ecs
